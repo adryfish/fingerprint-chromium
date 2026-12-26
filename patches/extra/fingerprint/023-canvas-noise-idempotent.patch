@@ -1,0 +1,84 @@
+diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc b/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
+index fa9731d042..b83ee1852b 100644
+--- a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
++++ b/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
+@@ -156,9 +156,13 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+   std::unordered_set<int> modified_points;
+ 
+   // 逐通道判定：该通道与四邻都不同才改它。通道在邻域内恒定说明它不携带光栅化熵，
+-  // 改它只会引入原图不存在的颜色（例如整张图 RGB 恒为某值、熵全在 alpha 的画布）
++  // 改它只会引入原图不存在的颜色。
++  // 比较前一律屏蔽最低位：噪音只改最低位，屏蔽后每个像素的候选资格在改动前后恒定，
++  // 于是再跑一遍会选中同一批像素、写入同样的值，即 N(N(X)) == N(X)。这个幂等性是
++  // 硬要求 —— 检测方会把 canvas 经 toDataURL 回环后再读一次，逐字节比对。
+   auto channel_varies = [](unsigned c, unsigned l, unsigned r,
+                            unsigned t, unsigned b) {
++    c &= ~0x1u; l &= ~0x1u; r &= ~0x1u; t &= ~0x1u; b &= ~0x1u;
+     return c != l && c != r && c != t && c != b;
+   };
+ 
+@@ -193,7 +197,8 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+           auto b = SkGetPackedB32(*current);
+ 
+           // 检查是否不是纯黑或纯白
+-          isValidColor = !((r == 0 && g == 0 && b == 0) || (r == 255 && g == 255 && b == 255));
++          isValidColor = !(((r & ~0x1) == 0 && (g & ~0x1) == 0 && (b & ~0x1) == 0) ||
++                           ((r | 0x1) == 255 && (g | 0x1) == 255 && (b | 0x1) == 255));
+ 
+           // 逐通道检查是否为边缘（该通道与上下左右四个邻居都不同）
+           bool varyR = false, varyG = false, varyB = false;
+@@ -243,7 +248,8 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+           auto r = SkGetPackedB32(*current);
+ 
+           // 检查是否不是纯黑或纯白
+-          isValidColor = !((r == 0 && g == 0 && b == 0) || (r == 255 && g == 255 && b == 255));
++          isValidColor = !(((r & ~0x1) == 0 && (g & ~0x1) == 0 && (b & ~0x1) == 0) ||
++                           ((r | 0x1) == 255 && (g | 0x1) == 255 && (b | 0x1) == 255));
+ 
+           // 逐通道检查是否为边缘（该通道与上下左右四个邻居都不同）
+           bool varyR = false, varyG = false, varyB = false;
+@@ -288,10 +294,9 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+           auto *top = writable_addr(uint8_t, addr, fRowBytes, x, y - 1);
+           auto *bottom = writable_addr(uint8_t, addr, fRowBytes, x, y + 1);
+ 
+-          isValidColor = (*current != 0 && *current != 255);
++          isValidColor = ((*current & ~0x1) != 0 && (*current | 0x1) != 255);
+           if (isValidColor) {
+-            isEdge = (*current != *left) && (*current != *right) &&
+-                     (*current != *top) && (*current != *bottom);
++            isEdge = channel_varies(*current, *left, *right, *top, *bottom);
+           }
+ 
+           if (isEdge && isValidColor) {
+@@ -317,7 +322,7 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+           unsigned g = SkPacked16ToG32(*current);
+           unsigned b = SkPacked16ToB32(*current);
+ 
+-          isValidColor = !((r == 0 && g == 0 && b == 0) || (r == 31 && g == 63 && b == 31));
++          isValidColor = !(((r | g | b) & ~0x1) == 0 || ((r | 0x1) == 31 && (g | 0x1) == 63 && (b | 0x1) == 31));
+           // 逐通道检查是否为边缘（该通道与上下左右四个邻居都不同）
+           bool varyR = false, varyG = false, varyB = false;
+           if (isValidColor) {
+@@ -367,7 +372,7 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+           auto g = SkGetPackedG4444(*current);
+           auto b = SkGetPackedB4444(*current);
+ 
+-          isValidColor = !((r == 0 && g == 0 && b == 0) || (r == 15 && g == 15 && b == 15));
++          isValidColor = !(((r | g | b) & ~0x1) == 0 || ((r | 0x1) == 15 && (g | 0x1) == 15 && (b | 0x1) == 15));
+           // 逐通道检查是否为边缘（该通道与上下左右四个邻居都不同）
+           bool varyR = false, varyG = false, varyB = false;
+           if (isValidColor) {
+@@ -419,10 +424,10 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+           auto g = SkColorGetG(*current);
+           auto b = SkColorGetB(*current);
+ 
+-          isValidColor = !((r == 0 && g == 0 && b == 0) || (r == 255 && g == 255 && b == 255));
++          isValidColor = !(((r & ~0x1) == 0 && (g & ~0x1) == 0 && (b & ~0x1) == 0) ||
++                           ((r | 0x1) == 255 && (g | 0x1) == 255 && (b | 0x1) == 255));
+           if (isValidColor) {
+-            isEdge = (*current != *left) && (*current != *right) &&
+-                     (*current != *top) && (*current != *bottom);
++            isEdge = channel_varies(*current, *left, *right, *top, *bottom);
+           }
+ 
+           if (isEdge && isValidColor) {

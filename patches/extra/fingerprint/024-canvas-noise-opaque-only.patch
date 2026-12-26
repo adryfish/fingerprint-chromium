@@ -1,0 +1,42 @@
+diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc b/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
+index b83ee1852b..54d7598be8 100644
+--- a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
++++ b/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
+@@ -166,6 +166,10 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+     return c != l && c != r && c != t && c != b;
+   };
+ 
++  // 只改不透明像素：canvas 内部按 premultiplied 存储，alpha<255 时
++  // unpremultiplied 值落在粗格点上，写一个偏离格点的值经 toDataURL 回环后回不来，
++  // 幂等随之失效（且失效与否取决于写进去的是哪个位组合，于是表现为随 seed 时好时坏）。
++  // alpha==255 时 premultiply 是恒等映射，不存在这个问题。
+   // 扫描所有像素，找出边缘像素。首行/首列也排除：判定需要左/上邻居
+   for (int y = 1; y < h - 1; y++) {
+     if (processed_rows.count(y)) continue;  // 跳过已处理的行
+@@ -209,7 +213,7 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+                                    SkGetPackedG32(*top), SkGetPackedG32(*bottom));
+             varyB = channel_varies(b, SkGetPackedB32(*left), SkGetPackedB32(*right),
+                                    SkGetPackedB32(*top), SkGetPackedB32(*bottom));
+-            isEdge = varyR || varyG || varyB;
++            isEdge = (varyR || varyG || varyB) && SkGetPackedA32(*current) == 255;
+           }
+ 
+           if (isEdge && isValidColor) {
+@@ -260,7 +264,7 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+                                    SkGetPackedG32(*top), SkGetPackedG32(*bottom));
+             varyR = channel_varies(r, SkGetPackedB32(*left), SkGetPackedB32(*right),
+                                    SkGetPackedB32(*top), SkGetPackedB32(*bottom));
+-            isEdge = varyR || varyG || varyB;
++            isEdge = (varyR || varyG || varyB) && SkGetPackedA32(*current) == 255;
+           }
+ 
+           if (isEdge && isValidColor) {
+@@ -382,7 +386,7 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+                                    SkGetPackedG4444(*top), SkGetPackedG4444(*bottom));
+             varyB = channel_varies(b, SkGetPackedB4444(*left), SkGetPackedB4444(*right),
+                                    SkGetPackedB4444(*top), SkGetPackedB4444(*bottom));
+-            isEdge = varyR || varyG || varyB;
++            isEdge = (varyR || varyG || varyB) && SkGetPackedA4444(*current) == 15;
+           }
+ 
+           if (isEdge && isValidColor) {

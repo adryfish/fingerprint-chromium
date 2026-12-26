@@ -1,0 +1,148 @@
+diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc b/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
+index 5ab53d3383..fa9731d042 100644
+--- a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
++++ b/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
+@@ -155,6 +155,13 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+   // 已改像素的线性下标；四邻命中即跳过，保证边缘判定只读原始像素值
+   std::unordered_set<int> modified_points;
+ 
++  // 逐通道判定：该通道与四邻都不同才改它。通道在邻域内恒定说明它不携带光栅化熵，
++  // 改它只会引入原图不存在的颜色（例如整张图 RGB 恒为某值、熵全在 alpha 的画布）
++  auto channel_varies = [](unsigned c, unsigned l, unsigned r,
++                           unsigned t, unsigned b) {
++    return c != l && c != r && c != t && c != b;
++  };
++
+   // 扫描所有像素，找出边缘像素。首行/首列也排除：判定需要左/上邻居
+   for (int y = 1; y < h - 1; y++) {
+     if (processed_rows.count(y)) continue;  // 跳过已处理的行
+@@ -188,10 +195,16 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+           // 检查是否不是纯黑或纯白
+           isValidColor = !((r == 0 && g == 0 && b == 0) || (r == 255 && g == 255 && b == 255));
+ 
+-          // 检查是否为边缘（与上下左右四个邻居都不同）
++          // 逐通道检查是否为边缘（该通道与上下左右四个邻居都不同）
++          bool varyR = false, varyG = false, varyB = false;
+           if (isValidColor) {
+-            isEdge = (*current != *left) && (*current != *right) &&
+-                     (*current != *top) && (*current != *bottom);
++            varyR = channel_varies(r, SkGetPackedR32(*left), SkGetPackedR32(*right),
++                                   SkGetPackedR32(*top), SkGetPackedR32(*bottom));
++            varyG = channel_varies(g, SkGetPackedG32(*left), SkGetPackedG32(*right),
++                                   SkGetPackedG32(*top), SkGetPackedG32(*bottom));
++            varyB = channel_varies(b, SkGetPackedB32(*left), SkGetPackedB32(*right),
++                                   SkGetPackedB32(*top), SkGetPackedB32(*bottom));
++            isEdge = varyR || varyG || varyB;
+           }
+ 
+           if (isEdge && isValidColor) {
+@@ -206,9 +219,9 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+             uint8_t shuffleB = std::hash<std::string>{}(pixel_key_b) & 1;
+ 
+             auto a = SkGetPackedA32(*current);
+-            r = (r & ~0x1) | shuffleR;
+-            g = (g & ~0x1) | shuffleG;
+-            b = (b & ~0x1) | shuffleB;
++            if (varyR) r = (r & ~0x1) | shuffleR;
++            if (varyG) g = (g & ~0x1) | shuffleG;
++            if (varyB) b = (b & ~0x1) | shuffleB;
+ 
+             *current = (a << SK_A32_SHIFT) | (r << SK_R32_SHIFT) |
+                       (g << SK_G32_SHIFT) | (b << SK_B32_SHIFT);
+@@ -232,10 +245,16 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+           // 检查是否不是纯黑或纯白
+           isValidColor = !((r == 0 && g == 0 && b == 0) || (r == 255 && g == 255 && b == 255));
+ 
+-          // 检查是否为边缘（与上下左右四个邻居都不同）
++          // 逐通道检查是否为边缘（该通道与上下左右四个邻居都不同）
++          bool varyR = false, varyG = false, varyB = false;
+           if (isValidColor) {
+-            isEdge = (*current != *left) && (*current != *right) &&
+-                     (*current != *top) && (*current != *bottom);
++            varyB = channel_varies(b, SkGetPackedR32(*left), SkGetPackedR32(*right),
++                                   SkGetPackedR32(*top), SkGetPackedR32(*bottom));
++            varyG = channel_varies(g, SkGetPackedG32(*left), SkGetPackedG32(*right),
++                                   SkGetPackedG32(*top), SkGetPackedG32(*bottom));
++            varyR = channel_varies(r, SkGetPackedB32(*left), SkGetPackedB32(*right),
++                                   SkGetPackedB32(*top), SkGetPackedB32(*bottom));
++            isEdge = varyR || varyG || varyB;
+           }
+ 
+           if (isEdge && isValidColor) {
+@@ -250,9 +269,9 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+             uint8_t shuffleB = std::hash<std::string>{}(pixel_key_b) & 1;
+ 
+             auto a = SkGetPackedA32(*current);
+-            r = (r & ~0x1) | shuffleR;
+-            g = (g & ~0x1) | shuffleG;
+-            b = (b & ~0x1) | shuffleB;
++            if (varyR) r = (r & ~0x1) | shuffleR;
++            if (varyG) g = (g & ~0x1) | shuffleG;
++            if (varyB) b = (b & ~0x1) | shuffleB;
+ 
+             *current = (a << SK_BGRA_A32_SHIFT) | (r << SK_BGRA_R32_SHIFT) |
+                       (g << SK_BGRA_G32_SHIFT) | (b << SK_BGRA_B32_SHIFT);
+@@ -299,9 +318,16 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+           unsigned b = SkPacked16ToB32(*current);
+ 
+           isValidColor = !((r == 0 && g == 0 && b == 0) || (r == 31 && g == 63 && b == 31));
++          // 逐通道检查是否为边缘（该通道与上下左右四个邻居都不同）
++          bool varyR = false, varyG = false, varyB = false;
+           if (isValidColor) {
+-            isEdge = (*current != *left) && (*current != *right) &&
+-                     (*current != *top) && (*current != *bottom);
++            varyR = channel_varies(r, SkPacked16ToR32(*left), SkPacked16ToR32(*right),
++                                   SkPacked16ToR32(*top), SkPacked16ToR32(*bottom));
++            varyG = channel_varies(g, SkPacked16ToG32(*left), SkPacked16ToG32(*right),
++                                   SkPacked16ToG32(*top), SkPacked16ToG32(*bottom));
++            varyB = channel_varies(b, SkPacked16ToB32(*left), SkPacked16ToB32(*right),
++                                   SkPacked16ToB32(*top), SkPacked16ToB32(*bottom));
++            isEdge = varyR || varyG || varyB;
+           }
+ 
+           if (isEdge && isValidColor) {
+@@ -315,9 +341,9 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+             uint8_t shuffleG = std::hash<std::string>{}(pixel_key_g) & 1;
+             uint8_t shuffleB = std::hash<std::string>{}(pixel_key_b) & 1;
+ 
+-            r = (r & ~0x1) | (shuffleR & 0x1);
+-            g = (g & ~0x1) | (shuffleG & 0x1);
+-            b = (b & ~0x1) | (shuffleB & 0x1);
++            if (varyR) r = (r & ~0x1) | (shuffleR & 0x1);
++            if (varyG) g = (g & ~0x1) | (shuffleG & 0x1);
++            if (varyB) b = (b & ~0x1) | (shuffleB & 0x1);
+ 
+             unsigned r16 = (r & SK_R16_MASK) << SK_R16_SHIFT;
+             unsigned g16 = (g & SK_G16_MASK) << SK_G16_SHIFT;
+@@ -342,9 +368,16 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+           auto b = SkGetPackedB4444(*current);
+ 
+           isValidColor = !((r == 0 && g == 0 && b == 0) || (r == 15 && g == 15 && b == 15));
++          // 逐通道检查是否为边缘（该通道与上下左右四个邻居都不同）
++          bool varyR = false, varyG = false, varyB = false;
+           if (isValidColor) {
+-            isEdge = (*current != *left) && (*current != *right) &&
+-                     (*current != *top) && (*current != *bottom);
++            varyR = channel_varies(r, SkGetPackedR4444(*left), SkGetPackedR4444(*right),
++                                   SkGetPackedR4444(*top), SkGetPackedR4444(*bottom));
++            varyG = channel_varies(g, SkGetPackedG4444(*left), SkGetPackedG4444(*right),
++                                   SkGetPackedG4444(*top), SkGetPackedG4444(*bottom));
++            varyB = channel_varies(b, SkGetPackedB4444(*left), SkGetPackedB4444(*right),
++                                   SkGetPackedB4444(*top), SkGetPackedB4444(*bottom));
++            isEdge = varyR || varyG || varyB;
+           }
+ 
+           if (isEdge && isValidColor) {
+@@ -359,9 +392,9 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+             uint8_t shuffleB = std::hash<std::string>{}(pixel_key_b) & 1;
+ 
+             auto a = SkGetPackedA4444(*current);
+-            r = (r & ~0x1) | (shuffleR & 0x1);
+-            g = (g & ~0x1) | (shuffleG & 0x1);
+-            b = (b & ~0x1) | (shuffleB & 0x1);
++            if (varyR) r = (r & ~0x1) | (shuffleR & 0x1);
++            if (varyG) g = (g & ~0x1) | (shuffleG & 0x1);
++            if (varyB) b = (b & ~0x1) | (shuffleB & 0x1);
+ 
+             unsigned a4 = (a & 0xF) << SK_A4444_SHIFT;
+             unsigned r4 = (r & 0xF) << SK_R4444_SHIFT;

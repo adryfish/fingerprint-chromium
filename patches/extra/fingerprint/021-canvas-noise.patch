@@ -1,0 +1,257 @@
+diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc b/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
+index e8df8256c7..5ab53d3383 100644
+--- a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
++++ b/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
+@@ -131,8 +131,8 @@ void StaticBitmapImage::DrawHelper(cc::PaintCanvas* canvas,
+ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkImageInfo& info, int srcX, int srcY) {
+   auto w = info.width() - srcX, h = info.height() - srcY;
+ 
+-  // skip tiny images; info.width()/height() can also be 0
+-  if ((w < 8) || (h < 8)) {
++  // 需要至少一个四邻俱全的内部像素；同时挡住 w/h 为 0 或负数
++  if ((w < 3) || (h < 3)) {
+     return;
+   }
+ 
+@@ -149,31 +149,36 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+ 
+   DLOG(INFO) << "BRM: ShuffleSubchannelColorData() w=" << w << " h=" << h << " colorType=" << colorType << " fRowBytes=" << fRowBytes;
+ 
+-  auto max_pixels = (w * h) / 128;
+-  if (max_pixels > 10) {
+-    max_pixels = 10;
+-  } else if (max_pixels < 2) {
+-    max_pixels = 2;
+-  }
+-
+-  int modified_pixels = 0;
++  // 每行、每列至多改一个；不设总数上限，扫完整张图
+   std::unordered_set<int> processed_rows;
+   std::unordered_set<int> processed_cols;
++  // 已改像素的线性下标；四邻命中即跳过，保证边缘判定只读原始像素值
++  std::unordered_set<int> modified_points;
+ 
+-  // 扫描所有像素，找出边缘像素并直接处理
+-  for (int y = 0; y < h - 1 && modified_pixels < max_pixels; y++) {  // 排除最后一行
++  // 扫描所有像素，找出边缘像素。首行/首列也排除：判定需要左/上邻居
++  for (int y = 1; y < h - 1; y++) {
+     if (processed_rows.count(y)) continue;  // 跳过已处理的行
+-    for (int x = 0; x < w - 1 && modified_pixels < max_pixels; x++) {  // 排除最后一列
++    for (int x = 1; x < w - 1; x++) {
+       if (processed_cols.count(x)) continue;  // 跳过已处理的列
++      if (!modified_points.empty() &&
++          (modified_points.count(y * w + (x - 1)) ||
++           modified_points.count(y * w + (x + 1)) ||
++           modified_points.count((y - 1) * w + x) ||
++           modified_points.count((y + 1) * w + x))) {
++        continue;
++      }
+       bool isEdge = false;
+       bool isValidColor = false;
++      bool pixel_modified = false;
+ 
+       // 检查当前像素是否为边缘像素，并且不是纯黑或纯白
+       switch (colorType) {
+         case kRGBA_8888_SkColorType:
+         {
+           auto *current = writable_addr(uint32_t, addr, fRowBytes, x, y);
++          auto *left = writable_addr(uint32_t, addr, fRowBytes, x - 1, y);
+           auto *right = writable_addr(uint32_t, addr, fRowBytes, x + 1, y);
++          auto *top = writable_addr(uint32_t, addr, fRowBytes, x, y - 1);
+           auto *bottom = writable_addr(uint32_t, addr, fRowBytes, x, y + 1);
+ 
+           auto r = SkGetPackedR32(*current);
+@@ -183,9 +188,10 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+           // 检查是否不是纯黑或纯白
+           isValidColor = !((r == 0 && g == 0 && b == 0) || (r == 255 && g == 255 && b == 255));
+ 
+-          // 检查是否为边缘（与右侧或下侧像素不同）
++          // 检查是否为边缘（与上下左右四个邻居都不同）
+           if (isValidColor) {
+-            isEdge = (*current != *right) || (*current != *bottom);
++            isEdge = (*current != *left) && (*current != *right) &&
++                     (*current != *top) && (*current != *bottom);
+           }
+ 
+           if (isEdge && isValidColor) {
+@@ -206,9 +212,7 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+ 
+             *current = (a << SK_A32_SHIFT) | (r << SK_R32_SHIFT) |
+                       (g << SK_G32_SHIFT) | (b << SK_B32_SHIFT);
+-            modified_pixels++;
+-            processed_rows.insert(y);
+-            processed_cols.insert(x);
++            pixel_modified = true;
+           }
+         }
+         break;
+@@ -216,7 +220,9 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+         case kBGRA_8888_SkColorType:
+         {
+           auto *current = writable_addr(uint32_t, addr, fRowBytes, x, y);
++          auto *left = writable_addr(uint32_t, addr, fRowBytes, x - 1, y);
+           auto *right = writable_addr(uint32_t, addr, fRowBytes, x + 1, y);
++          auto *top = writable_addr(uint32_t, addr, fRowBytes, x, y - 1);
+           auto *bottom = writable_addr(uint32_t, addr, fRowBytes, x, y + 1);
+ 
+           auto b = SkGetPackedR32(*current);
+@@ -226,9 +232,10 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+           // 检查是否不是纯黑或纯白
+           isValidColor = !((r == 0 && g == 0 && b == 0) || (r == 255 && g == 255 && b == 255));
+ 
+-          // 检查是否为边缘（与右侧或下侧像素不同）
++          // 检查是否为边缘（与上下左右四个邻居都不同）
+           if (isValidColor) {
+-            isEdge = (*current != *right) || (*current != *bottom);
++            isEdge = (*current != *left) && (*current != *right) &&
++                     (*current != *top) && (*current != *bottom);
+           }
+ 
+           if (isEdge && isValidColor) {
+@@ -249,9 +256,7 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+ 
+             *current = (a << SK_BGRA_A32_SHIFT) | (r << SK_BGRA_R32_SHIFT) |
+                       (g << SK_BGRA_G32_SHIFT) | (b << SK_BGRA_B32_SHIFT);
+-            modified_pixels++;
+-            processed_rows.insert(y);
+-            processed_cols.insert(x);
++            pixel_modified = true;
+           }
+         }
+         break;
+@@ -259,12 +264,15 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+         case kGray_8_SkColorType:
+         {
+           auto *current = writable_addr(uint8_t, addr, fRowBytes, x, y);
++          auto *left = writable_addr(uint8_t, addr, fRowBytes, x - 1, y);
+           auto *right = writable_addr(uint8_t, addr, fRowBytes, x + 1, y);
++          auto *top = writable_addr(uint8_t, addr, fRowBytes, x, y - 1);
+           auto *bottom = writable_addr(uint8_t, addr, fRowBytes, x, y + 1);
+ 
+           isValidColor = (*current != 0 && *current != 255);
+           if (isValidColor) {
+-            isEdge = (*current != *right) || (*current != *bottom);
++            isEdge = (*current != *left) && (*current != *right) &&
++                     (*current != *top) && (*current != *bottom);
+           }
+ 
+           if (isEdge && isValidColor) {
+@@ -273,9 +281,7 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+             std::string pixel_key_b = pixel_key_base + "_b";
+             uint8_t shuffleB = std::hash<std::string>{}(pixel_key_b) & 1;
+             *current = (*current & ~0x1) | shuffleB;
+-            modified_pixels++;
+-            processed_rows.insert(y);
+-            processed_cols.insert(x);
++            pixel_modified = true;
+           }
+         }
+         break;
+@@ -283,7 +289,9 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+         case kRGB_565_SkColorType:
+         {
+           auto *current = writable_addr(uint16_t, addr, fRowBytes, x, y);
++          auto *left = writable_addr(uint16_t, addr, fRowBytes, x - 1, y);
+           auto *right = writable_addr(uint16_t, addr, fRowBytes, x + 1, y);
++          auto *top = writable_addr(uint16_t, addr, fRowBytes, x, y - 1);
+           auto *bottom = writable_addr(uint16_t, addr, fRowBytes, x, y + 1);
+ 
+           unsigned r = SkPacked16ToR32(*current);
+@@ -292,7 +300,8 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+ 
+           isValidColor = !((r == 0 && g == 0 && b == 0) || (r == 31 && g == 63 && b == 31));
+           if (isValidColor) {
+-            isEdge = (*current != *right) || (*current != *bottom);
++            isEdge = (*current != *left) && (*current != *right) &&
++                     (*current != *top) && (*current != *bottom);
+           }
+ 
+           if (isEdge && isValidColor) {
+@@ -315,9 +324,7 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+             unsigned b16 = (b & SK_B16_MASK) << SK_B16_SHIFT;
+ 
+             *current = r16 | g16 | b16;
+-            modified_pixels++;
+-            processed_rows.insert(y);
+-            processed_cols.insert(x);
++            pixel_modified = true;
+           }
+         }
+         break;
+@@ -325,7 +332,9 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+         case kARGB_4444_SkColorType:
+         {
+           auto *current = writable_addr(uint16_t, addr, fRowBytes, x, y);
++          auto *left = writable_addr(uint16_t, addr, fRowBytes, x - 1, y);
+           auto *right = writable_addr(uint16_t, addr, fRowBytes, x + 1, y);
++          auto *top = writable_addr(uint16_t, addr, fRowBytes, x, y - 1);
+           auto *bottom = writable_addr(uint16_t, addr, fRowBytes, x, y + 1);
+ 
+           auto r = SkGetPackedR4444(*current);
+@@ -334,7 +343,8 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+ 
+           isValidColor = !((r == 0 && g == 0 && b == 0) || (r == 15 && g == 15 && b == 15));
+           if (isValidColor) {
+-            isEdge = (*current != *right) || (*current != *bottom);
++            isEdge = (*current != *left) && (*current != *right) &&
++                     (*current != *top) && (*current != *bottom);
+           }
+ 
+           if (isEdge && isValidColor) {
+@@ -359,9 +369,7 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+             unsigned b4 = (b & 0xF) << SK_B4444_SHIFT;
+ 
+             *current = r4 | b4 | g4 | a4;
+-            modified_pixels++;
+-            processed_rows.insert(y);
+-            processed_cols.insert(x);
++            pixel_modified = true;
+           }
+         }
+         break;
+@@ -369,7 +377,9 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+         case kAlpha_8_SkColorType:
+         {
+           auto *current = writable_addr(uint8_t, addr, fRowBytes, x, y);
++          auto *left = writable_addr(uint8_t, addr, fRowBytes, x - 1, y);
+           auto *right = writable_addr(uint8_t, addr, fRowBytes, x + 1, y);
++          auto *top = writable_addr(uint8_t, addr, fRowBytes, x, y - 1);
+           auto *bottom = writable_addr(uint8_t, addr, fRowBytes, x, y + 1);
+ 
+           auto r = SkColorGetR(*current);
+@@ -378,7 +388,8 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+ 
+           isValidColor = !((r == 0 && g == 0 && b == 0) || (r == 255 && g == 255 && b == 255));
+           if (isValidColor) {
+-            isEdge = (*current != *right) || (*current != *bottom);
++            isEdge = (*current != *left) && (*current != *right) &&
++                     (*current != *top) && (*current != *bottom);
+           }
+ 
+           if (isEdge && isValidColor) {
+@@ -398,9 +409,7 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+             b = (b & ~0x1) | shuffleB;
+ 
+             *current = SkColorSetARGB(a, r, g, b);
+-            modified_pixels++;
+-            processed_rows.insert(y);
+-            processed_cols.insert(x);
++            pixel_modified = true;
+           }
+         }
+         break;
+@@ -408,6 +417,14 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void *addr, const SkIma
+         default:
+           break;
+       }
++
++      // 改动在 switch 内部，那里的 break 只跳出 switch，故用标志位带出来
++      if (pixel_modified) {
++        modified_points.insert(y * w + x);
++        processed_rows.insert(y);
++        processed_cols.insert(x);
++        break;  // 每行至多改一个
++      }
+     }
+   }
+ }

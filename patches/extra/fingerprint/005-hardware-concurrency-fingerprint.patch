@@ -1,0 +1,162 @@
+diff --git a/components/ungoogled/fingerprint_data.h b/components/ungoogled/fingerprint_data.h
+index 1ad2fa18b9..cbabaf0afa 100644
+--- a/components/ungoogled/fingerprint_data.h
++++ b/components/ungoogled/fingerprint_data.h
+@@ -77,6 +77,47 @@ constexpr const char* kMacOSVersions[] = {
+ constexpr const char* kX86Architecture = "x86";
+ constexpr const char* kArmArchitecture = "arm";
+ 
++// =============================================================================
++// macOS device profiles (SoC <-> CPU cores <-> memory)
++// =============================================================================
++//
++// For macOS, the SoC (WebGL renderer), CPU core count and RAM are correlated on
++// real hardware. To stay self-consistent, the --fingerprint seed selects a SoC
++// here (level 1) and then one of that SoC's real (cpu, memory) variants (level
++// 2). The SoC order below MUST stay index-aligned with kMacOSWebGLConfigs in
++// webgl_config_data.h so that `seed % N` selects the same SoC on both sides.
++// Variants are real observed (cpu, memory) pairs only (never an independent
++// cross-product), so impossible combos like (12 cores, 32GB) for M4 Pro cannot
++// occur. Data: distinct users on macOS, Chrome/Edge 149 fingerprint corpus.
++
++struct MacOSHwVariant {
++  int cpu_cores;
++  int memory_gb;
++};
++
++struct MacOSDeviceProfile {
++  const char* soc;
++  const MacOSHwVariant* variants;
++  int variant_count;
++};
++
++constexpr MacOSHwVariant kM4Variants[]    = {{10, 16}, {10, 32}};
++constexpr MacOSHwVariant kM3Variants[]    = {{8, 16}};
++constexpr MacOSHwVariant kM5Variants[]    = {{10, 16}, {10, 32}};
++constexpr MacOSHwVariant kM1Variants[]    = {{8, 8}, {8, 16}};
++constexpr MacOSHwVariant kM2Variants[]    = {{8, 8}, {8, 16}};
++constexpr MacOSHwVariant kM4ProVariants[] = {{12, 16}, {14, 16}, {14, 32}};
++
++// Index order MUST match kMacOSWebGLConfigs (webgl_config_data.h).
++constexpr MacOSDeviceProfile kMacOSDeviceProfiles[] = {
++    {"Apple M4", kM4Variants, 2},
++    {"Apple M3", kM3Variants, 1},
++    {"Apple M5", kM5Variants, 2},
++    {"Apple M1", kM1Variants, 2},
++    {"Apple M2", kM2Variants, 2},
++    {"Apple M4 Pro", kM4ProVariants, 3},
++};
++
+ }  // namespace fingerprint
+ }  // namespace ungoogled
+ 
+diff --git a/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc b/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
+index f5c0db2d1b..5415fde4cd 100644
+--- a/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
++++ b/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
+@@ -4,11 +4,48 @@
+ 
+ #include "third_party/blink/renderer/core/frame/navigator_concurrent_hardware.h"
+ 
++#include "base/command_line.h"
++#include "base/strings/string_util.h"
+ #include "base/system/sys_info.h"
++#include "components/ungoogled/fingerprint_data.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ 
+ namespace blink {
+ 
+ unsigned NavigatorConcurrentHardware::hardwareConcurrency() const {
++  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
++
++  // 1. Explicit override.
++  if (command_line->HasSwitch(switches::kFingerprintHardwareConcurrency)) {
++    std::string value = command_line->GetSwitchValueASCII(switches::kFingerprintHardwareConcurrency);
++    unsigned long custom_concurrency = std::stoul(value);
++    return static_cast<unsigned>(custom_concurrency);
++  }
++
++  if (command_line->HasSwitch(switches::kFingerprint)) {
++    std::string fingerprint_str = command_line->GetSwitchValueASCII(switches::kFingerprint);
++    // 64-bit seed so the macOS SoC index (seed % N) matches webgl_fingerprint.cc
++    // (which parses the seed via base::StringToUint64) for every seed value.
++    uint64_t fingerprint = std::stoull(fingerprint_str);
++
++    // 2. macOS: keep SoC / CPU / memory self-consistent by selecting a real
++    //    device profile. Level 1 picks the SoC (index stays aligned with
++    //    kMacOSWebGLConfigs so WebGL agrees), level 2 picks one of that SoC's
++    //    real (cpu, memory) variants.
++    if (base::ToLowerASCII(command_line->GetSwitchValueASCII(
++            switches::kFingerprintPlatform)) == "macos") {
++      using ungoogled::fingerprint::kMacOSDeviceProfiles;
++      size_t n = std::size(kMacOSDeviceProfiles);
++      const auto& profile = kMacOSDeviceProfiles[fingerprint % n];
++      const auto& variant =
++          profile.variants[(fingerprint / n) % profile.variant_count];
++      return static_cast<unsigned>(variant.cpu_cores);
++    }
++
++    // 3. Generic seed-based value.
++    return static_cast<unsigned>(((fingerprint % 13) + 4) * 2);
++  }
++
+   return static_cast<unsigned>(base::SysInfo::NumberOfProcessors());
+ }
+ 
+diff --git a/third_party/blink/renderer/core/frame/navigator_device_memory.cc b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
+index 05fa33e456..a89a3a7672 100644
+--- a/third_party/blink/renderer/core/frame/navigator_device_memory.cc
++++ b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
+@@ -4,6 +4,10 @@
+ 
+ #include "third_party/blink/renderer/core/frame/navigator_device_memory.h"
+ 
++#include "base/command_line.h"
++#include "base/strings/string_util.h"
++#include "components/ungoogled/fingerprint_data.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+@@ -12,6 +16,41 @@
+ namespace blink {
+ 
+ float NavigatorDeviceMemory::deviceMemory() const {
++  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
++
++  // Explicit override via --fingerprint-memory (in GB).
++  if (command_line->HasSwitch(switches::kFingerprintMemory)) {
++    std::string value =
++        command_line->GetSwitchValueASCII(switches::kFingerprintMemory);
++    return static_cast<float>(std::stof(value));
++  }
++
++  if (command_line->HasSwitch(switches::kFingerprint)) {
++    std::string fingerprint_str =
++        command_line->GetSwitchValueASCII(switches::kFingerprint);
++    // 64-bit seed so the macOS SoC index (seed % N) matches webgl_fingerprint.cc
++    // (which parses the seed via base::StringToUint64) for every seed value.
++    uint64_t fingerprint = std::stoull(fingerprint_str);
++
++    // macOS: memory must match the CPU/SoC picked in hardwareConcurrency(). Use
++    // the identical two-level selection over the same profile table so the
++    // whole (SoC, cpu, memory) triple stays a real, self-consistent device.
++    if (base::ToLowerASCII(command_line->GetSwitchValueASCII(
++            switches::kFingerprintPlatform)) == "macos") {
++      using ungoogled::fingerprint::kMacOSDeviceProfiles;
++      size_t n = std::size(kMacOSDeviceProfiles);
++      const auto& profile = kMacOSDeviceProfiles[fingerprint % n];
++      const auto& variant =
++          profile.variants[(fingerprint / n) % profile.variant_count];
++      return static_cast<float>(variant.memory_gb);
++    }
++
++    // navigator.deviceMemory caps high-memory devices at 32GB: pick one of
++    // {8, 16, 32} deterministically from the fingerprint seed (never expose 64).
++    static const float kDeviceMemoryValues[] = {8, 16, 32};
++    return kDeviceMemoryValues[fingerprint % 3];
++  }
++
+   return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();
+ }
+ 
